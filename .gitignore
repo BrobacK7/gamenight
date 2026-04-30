@@ -1,0 +1,98 @@
+# ─── MAVEN ───────────────────────────────────────────────────
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+pom.xml.tag
+pom.xml.releaseBackup
+pom.xml.versionsBackup
+pom.xml.next
+release.properties
+dependency-reduced-pom.xml
+buildNumber.properties
+.mvn/timing.properties
+.mvn/wrapper/maven-wrapper.properties
+
+# ─── INTELLIJ IDEA ───────────────────────────────────────────
+.idea/
+*.iws
+*.iml
+*.ipr
+out/
+.idea_modules/
+atlassian-ide-plugin.xml
+com_crashlytics_export_strings.xml
+crashlytics.properties
+crashlytics-build.properties
+fabric.properties
+
+# ─── ECLIPSE ─────────────────────────────────────────────────
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+
+# ─── VSCODE ──────────────────────────────────────────────────
+.vscode/
+
+# ─── SPRING BOOT ─────────────────────────────────────────────
+spring-shell.log
+
+# ─── LOGS ────────────────────────────────────────────────────
+*.log
+logs/
+log/
+
+# ─── OS ──────────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ─── DOCKER ──────────────────────────────────────────────────
+.dockerignore
+
+# ─── KUBERNETES / HELM ───────────────────────────────────────
+*.kubeconfig
+kubeconfig
+.kube/
+
+# ─── ENVIRONNEMENT / SECRETS ─────────────────────────────────
+.env
+.env.*
+*.env
+application-local.yml
+application-local.properties
+application-secret.yml
+secrets.yml
+
+# ─── JAVA ────────────────────────────────────────────────────
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+hs_err_pid*
+replay_pid*
+
+# ─── TESTS / COVERAGE ────────────────────────────────────────
+/test-output/
+/surefire-reports/
+jacoco.exec
+.jacoco/
+
+# ─── MISC ────────────────────────────────────────────────────
+*.swp
+*.swo
+*~
+.gradle/
+gradle-app.setting
+!gradle-wrapper.jar

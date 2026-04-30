@@ -1,0 +1,44 @@
+server:
+  port: 8090
+
+spring:
+  application:
+    name: api-gateway
+  cloud:
+    gateway:
+      discovery:
+        locator:
+          enabled: true
+          lower-case-service-id: true
+      routes:
+        - id: party-service
+          uri: lb://party-service
+          predicates:
+            - Path=/parties/**
+
+        - id: player-service
+          uri: lb://player-service
+          predicates:
+            - Path=/players/**
+
+        - id: stats-service
+          uri: lb://stats-service
+          predicates:
+            - Path=/stats/**
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://eureka-server:8761/eureka/
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,gateway
+
+logging:
+  level:
+    org.springframework.cloud.gateway: DEBUG

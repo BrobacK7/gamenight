@@ -1,0 +1,128 @@
+version: '3.8'
+
+# =============================================================
+# GAMENIGHT — Docker Compose (dev local)
+# Démarrage : docker compose up -d --build
+# =============================================================
+
+services:
+
+  # ─── MONITORING ──────────────────────────────────────────────
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - gamenight-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - gamenight-net
+
+  # ─── SPRING CLOUD SERVICES ───────────────────────────────────
+
+  eureka-server:
+    build:
+      context: ./eureka-server
+      dockerfile: Dockerfile
+    container_name: eureka-server
+    image: eureka-server:1.0
+    ports:
+      - "8099:8761"
+    networks:
+      - gamenight-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8761/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: api-gateway
+    image: api-gateway:1.0
+    ports:
+      - "8090:8090"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - gamenight-net
+
+  # ─── MÉTIER ──────────────────────────────────────────────────
+
+  party-service:
+    build:
+      context: ./party-service
+      dockerfile: Dockerfile
+    container_name: party-service
+    image: party-service:1.0
+    ports:
+      - "8091:8091"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - gamenight-net
+
+  player-service:
+    build:
+      context: ./player-service
+      dockerfile: Dockerfile
+    container_name: player-service
+    image: player-service:1.0
+    ports:
+      - "8092:8092"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - gamenight-net
+
+  stats-service:
+    build:
+      context: ./stats-service
+      dockerfile: Dockerfile
+    container_name: stats-service
+    image: stats-service:1.0
+    ports:
+      - "8093:8093"
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    environment:
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka-server:8761/eureka/
+    networks:
+      - gamenight-net
+
+# ─── RÉSEAU & VOLUMES ────────────────────────────────────────
+
+networks:
+  gamenight-net:
+    driver: bridge
+
+volumes:
+  grafana-data:

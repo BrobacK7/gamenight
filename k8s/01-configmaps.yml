@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gamenight-config
+  namespace: gamenight
+data:
+  EUREKA_URL: "http://eureka-server:8761/eureka/"
