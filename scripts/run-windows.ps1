@@ -1,11 +1,11 @@
 # ================================================================
-# GameNight — Script de déploiement et validation (Windows)
-# Usage : clic droit > "Exécuter avec PowerShell"
-#         ou : pwsh -ExecutionPolicy Bypass -File run-windows.ps1
+# GameNight - Script de deploiement et validation (Windows)
+# Usage : powershell -ExecutionPolicy Bypass -File scripts\run-windows.ps1
 # ================================================================
 
-$ErrorActionPreference = "Stop"
 $ROOT = Split-Path -Parent $PSScriptRoot
+$score = 0
+$total = 0
 
 function Title($msg) {
     Write-Host ""
@@ -13,82 +13,83 @@ function Title($msg) {
     Write-Host "  $msg" -ForegroundColor Cyan
     Write-Host "========================================" -ForegroundColor Cyan
 }
-
 function Ok($msg)   { Write-Host "  [OK] $msg" -ForegroundColor Green }
 function Fail($msg) { Write-Host "  [ERREUR] $msg" -ForegroundColor Red }
 function Info($msg) { Write-Host "  [INFO] $msg" -ForegroundColor Yellow }
-function Step($msg) { Write-Host "`n  >> $msg" -ForegroundColor White }
+function Step($msg) { Write-Host "" ; Write-Host "  >> $msg" -ForegroundColor White }
 
-function Pause-Step($msg) {
-    Write-Host ""
-    Write-Host "  $msg" -ForegroundColor Magenta
-    Read-Host "  Appuyez sur ENTREE pour continuer"
+function Wait-PodReady($label, $maxSeconds) {
+    $elapsed = 0
+    while ($elapsed -lt $maxSeconds) {
+        $status = kubectl get pods -n gamenight -l "app=$label" --no-headers 2>&1
+        if ($status -match "1/1\s+Running") { return $true }
+        Start-Sleep -Seconds 5
+        $elapsed += 5
+    }
+    return $false
 }
 
-# ----------------------------------------------------------------
-Title "ETAPE 0 — Verification des prerequis"
-# ----------------------------------------------------------------
-Step "Verification Java 17..."
+function Test-Ep($label, $url, $method = "GET", $body = $null, $field = $null, $expected = $null) {
+    $script:total++
+    try {
+        if ($method -eq "POST") {
+            $r = Invoke-RestMethod -Method POST -Uri $url -ContentType "application/json" -Body $body -TimeoutSec 15
+        } else {
+            $r = Invoke-RestMethod -Uri $url -TimeoutSec 15
+        }
+        if ($field -and $expected) {
+            $actual = $r.$field
+            if ("$actual" -eq "$expected") { Ok "$label => $field=$actual"; $script:score++ }
+            else { Fail "$label => attendu $field=$expected, obtenu '$actual'" }
+        } else { Ok "$label => OK"; $script:score++ }
+        return $r
+    } catch { Fail "$label => $($_.Exception.Message)"; return $null }
+}
+
+Title "ETAPE 0 - Verification des prerequis"
+
+Step "Java 17..."
 try {
-    $jv = java -version 2>&1 | Select-String "17"
-    if ($jv) { Ok "Java 17 detecte" }
-    else { Fail "Java 17 requis. Installez depuis https://adoptium.net"; exit 1 }
-} catch { Fail "Java non trouve dans le PATH"; exit 1 }
+    $jv = java -version 2>&1
+    if ($jv -match "17") { Ok "Java 17 detecte" } else { Fail "Java 17 requis - https://adoptium.net"; exit 1 }
+} catch { Fail "Java non trouve"; exit 1 }
 
-Step "Verification Maven..."
+Step "Maven..."
 try {
-    mvn -version | Out-Null
-    Ok "Maven detecte"
-} catch { Fail "Maven non trouve. Installez depuis https://maven.apache.org"; exit 1 }
+    mvn -version 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { Ok "Maven detecte" } else { Fail "Maven non trouve"; exit 1 }
+} catch { Fail "Maven non trouve"; exit 1 }
 
-Step "Verification Docker..."
-try {
-    docker info | Out-Null
-    Ok "Docker detecte et actif"
-} catch { Fail "Docker non trouve ou non demarre"; exit 1 }
+Step "Docker..."
+docker info 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) { Ok "Docker actif" } else { Fail "Docker non demarre"; exit 1 }
 
-Step "Verification kubectl..."
-try {
-    kubectl version --client | Out-Null
-    Ok "kubectl detecte"
-} catch { Fail "kubectl non trouve"; exit 1 }
+Step "kubectl..."
+kubectl version --client 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) { Ok "kubectl detecte" } else { Fail "kubectl non trouve"; exit 1 }
 
-Step "Verification cluster Kubernetes..."
-try {
-    kubectl cluster-info | Out-Null
-    Ok "Cluster Kubernetes accessible"
-} catch { Fail "Cluster Kubernetes inaccessible. Activez Kubernetes dans Docker Desktop"; exit 1 }
+Step "Cluster Kubernetes..."
+kubectl cluster-info 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) { Ok "Cluster accessible" } else { Fail "Cluster inaccessible - activez Kubernetes dans Docker Desktop"; exit 1 }
 
-# ----------------------------------------------------------------
-Title "ETAPE 1 — Build Maven (tous les services)"
-# ----------------------------------------------------------------
-$services = @("eureka-server", "api-gateway", "party-service", "player-service", "stats-service")
+Title "ETAPE 1 - Build Maven"
 
+$services = @("eureka-server","api-gateway","party-service","player-service","stats-service")
 foreach ($svc in $services) {
     Step "Build $svc..."
     Push-Location "$ROOT\$svc"
-    try {
-        mvn clean package -DskipTests -q
-        Ok "$svc build OK"
-    } catch {
-        Fail "Build $svc echoue"
-        Pop-Location
-        exit 1
-    }
+    mvn clean package -DskipTests -q
+    if ($LASTEXITCODE -eq 0) { Ok "$svc build OK" } else { Fail "Build $svc echoue"; Pop-Location; exit 1 }
     Pop-Location
 }
 
-# ----------------------------------------------------------------
-Title "ETAPE 2 — Build des images Docker"
-# ----------------------------------------------------------------
-$images = @{
-    "eureka-server"  = "eureka-server:1.0"
-    "api-gateway"    = "api-gateway:1.0"
-    "party-service"  = "party-service:1.0"
-    "player-service" = "player-service:1.0"
-    "stats-service"  = "stats-service:1.0"
-}
+Title "ETAPE 2 - Build des images Docker"
 
+$images = @{
+    "eureka-server"="eureka-server:1.0";"api-gateway"="api-gateway:1.0"
+    "party-service"="party-service:1.0";"player-service"="player-service:1.0"
+    "stats-service"="stats-service:1.0"
+}
 foreach ($svc in $images.Keys) {
     Step "Build image $($images[$svc])..."
     Push-Location "$ROOT\$svc"
@@ -97,256 +98,156 @@ foreach ($svc in $images.Keys) {
     Pop-Location
 }
 
-# ----------------------------------------------------------------
-Title "ETAPE 3 — Deploiement Kubernetes"
-# ----------------------------------------------------------------
-Step "Suppression namespace gamenight existant (si present)..."
-kubectl delete namespace gamenight --ignore-not-found | Out-Null
-Start-Sleep -Seconds 3
+Title "ETAPE 3 - Deploiement Kubernetes"
 
-Step "Application des manifests K8s..."
+Step "Suppression namespace gamenight..."
+kubectl delete namespace gamenight --ignore-not-found 2>&1 | Out-Null
+Start-Sleep -Seconds 5
+
+Step "Application des manifests..."
 $manifests = @(
-    "k8s\00-namespace.yml",
-    "k8s\01-configmaps.yml",
-    "k8s\02-eureka-server.yml",
-    "k8s\03-party-service.yml",
-    "k8s\04-player-service.yml",
-    "k8s\05-stats-service.yml",
-    "k8s\06-api-gateway.yml",
-    "k8s\07-prometheus.yml",
-    "k8s\08-grafana.yml"
+    "k8s\00-namespace.yml","k8s\01-configmaps.yml","k8s\02-eureka-server.yml",
+    "k8s\03-party-service.yml","k8s\04-player-service.yml","k8s\05-stats-service.yml",
+    "k8s\06-api-gateway.yml","k8s\07-prometheus.yml","k8s\08-grafana.yml"
 )
-
-foreach ($manifest in $manifests) {
-    kubectl apply -f "$ROOT\$manifest" | Out-Null
-    Ok "$manifest applique"
+foreach ($m in $manifests) {
+    kubectl apply -f "$ROOT\$m" 2>&1 | Out-Null
+    Ok "$m applique"
 }
 
-# ----------------------------------------------------------------
-Title "ETAPE 4 — Attente du demarrage des pods"
-# ----------------------------------------------------------------
-Info "Attente que tous les pods soient Ready (peut prendre 2-3 minutes)..."
+Title "ETAPE 4 - Attente demarrage des pods"
 
-$timeout = 180
-$elapsed = 0
-$interval = 10
-
+Info "Attente que tous les pods soient Ready (5 minutes max)..."
+$timeout = 300; $elapsed = 0
 while ($elapsed -lt $timeout) {
-    $notReady = kubectl get pods -n gamenight --no-headers 2>/dev/null |
-        Where-Object { $_ -notmatch "1/1\s+Running" }
-
-    if (-not $notReady) {
-        Ok "Tous les pods sont Running!"
-        break
-    }
-
-    $count = ($notReady | Measure-Object).Count
-    Info "[$elapsed s] $count pod(s) pas encore prets... attente $interval s"
-    Start-Sleep -Seconds $interval
-    $elapsed += $interval
+    $pods = kubectl get pods -n gamenight --no-headers 2>&1
+    $notReady = $pods | Where-Object { $_ -ne "" -and $_ -notmatch "1/1\s+Running" }
+    if (-not $notReady) { Ok "Tous les pods sont Running!"; break }
+    Info "[${elapsed}s] $(($notReady | Measure-Object).Count) pod(s) pas encore prets..."
+    Start-Sleep -Seconds 10; $elapsed += 10
 }
+if ($elapsed -ge $timeout) { Fail "Timeout - pods non prets"; kubectl get pods -n gamenight; exit 1 }
+Write-Host ""; kubectl get pods -n gamenight; Write-Host ""
 
-if ($elapsed -ge $timeout) {
-    Fail "Timeout - certains pods ne sont pas prets"
-    kubectl get pods -n gamenight
-    exit 1
-}
-
-Write-Host ""
-kubectl get pods -n gamenight
-Write-Host ""
-
-# ----------------------------------------------------------------
-Title "ETAPE 5 — Attente enregistrement Eureka (30s)"
-# ----------------------------------------------------------------
-Info "Les services ont besoin de 30s pour s'enregistrer dans Eureka..."
-for ($i = 30; $i -gt 0; $i -= 5) {
-    Info "Attente $i secondes..."
-    Start-Sleep -Seconds 5
-}
+Title "ETAPE 5 - Attente enregistrement Eureka (60s)"
+for ($i = 60; $i -gt 0; $i -= 5) { Info "Attente $i secondes..."; Start-Sleep -Seconds 5 }
 Ok "Pret!"
 
-# ----------------------------------------------------------------
-Title "ETAPE 6 — VALIDATION DES CRITERES D'EVALUATION"
-# ----------------------------------------------------------------
-
+Title "ETAPE 6 - VALIDATION DES CRITERES"
 $GATEWAY = "http://localhost:30095"
-$EUREKA  = "http://localhost:30099"
-$score   = 0
-$total   = 0
 
-function Test-Endpoint($label, $url, $method = "GET", $body = $null, $expectedField = $null, $expectedValue = $null) {
+Write-Host ""; Write-Host "  [9.1] FONCTIONNALITES" -ForegroundColor Cyan
+
+Step "POST /parties..."
+$party = Test-Ep "Party Service - creation" "$GATEWAY/parties" "POST" '{"name":"Poker Night Friday","gameType":"POKER","date":"2026-06-15"}' "gameType" "POKER"
+$partyId = if ($party -and $party.id) { $party.id } else { 1 }
+
+Step "GET /parties..."
+Test-Ep "Party Service - liste" "$GATEWAY/parties" | Out-Null
+
+Step "GET /parties/$partyId..."
+Test-Ep "Party Service - par id" "$GATEWAY/parties/$partyId" | Out-Null
+
+Step "POST /players..."
+Test-Ep "Player - Alice"   "$GATEWAY/players" "POST" "{`"partyId`":$partyId,`"playerName`":`"Alice`"}"   "playerName" "Alice"   | Out-Null
+Test-Ep "Player - Bob"     "$GATEWAY/players" "POST" "{`"partyId`":$partyId,`"playerName`":`"Bob`"}"     "playerName" "Bob"     | Out-Null
+Test-Ep "Player - Charlie" "$GATEWAY/players" "POST" "{`"partyId`":$partyId,`"playerName`":`"Charlie`"}" "playerName" "Charlie" | Out-Null
+
+Step "GET /players/party/$partyId..."
+Test-Ep "Player Service - liste" "$GATEWAY/players/party/$partyId" | Out-Null
+
+Step "GET /stats/$partyId (avec retry)..."
+$statsOk = $false
+for ($attempt = 1; $attempt -le 5; $attempt++) {
     $total++
     try {
-        if ($method -eq "POST") {
-            $result = Invoke-RestMethod -Method POST -Uri $url `
-                -ContentType "application/json" -Body $body -TimeoutSec 10
-        } else {
-            $result = Invoke-RestMethod -Uri $url -TimeoutSec 10
-        }
-
-        if ($expectedField -and $expectedValue) {
-            $actual = $result.$expectedField
-            if ("$actual" -eq "$expectedValue") {
-                Ok "[8pts] $label => $expectedField=$actual"
-                $script:score++
-            } else {
-                Fail "$label => attendu $expectedField=$expectedValue, obtenu $actual"
-            }
-        } else {
-            Ok "[OK] $label => reponse recue"
-            $script:score++
-        }
-        return $result
-    } catch {
-        Fail "$label => $($_.Exception.Message)"
-        return $null
-    }
+        $stats = Invoke-RestMethod -Uri "$GATEWAY/stats/$partyId" -TimeoutSec 15
+        if ($stats.playersCount -eq 3) { Ok "Stats Service => playersCount=3"; $score++; $statsOk = $true; break }
+        else { $total--; Info "Tentative $attempt => playersCount=$($stats.playersCount), attente 10s..."; Start-Sleep -Seconds 10 }
+    } catch { $total--; Info "Tentative $attempt => erreur, attente 10s..."; Start-Sleep -Seconds 10 }
 }
+if (-not $statsOk) { $total++; Fail "Stats Service => playersCount attendu 3 apres 5 tentatives" }
 
-# --- 9.1 Fonctionnalites (8 pts) ---
-Write-Host "`n  [9.1] FONCTIONNALITES" -ForegroundColor Cyan
+Write-Host ""; Write-Host "  [9.2] RESILIENCE - CircuitBreaker + Fallback" -ForegroundColor Cyan
 
-Step "Creation d'une soiree (POST /parties)..."
-$party = Test-Endpoint "Party Service - creation" "$GATEWAY/parties" "POST" `
-    '{"name":"Poker Night Friday","gameType":"POKER","date":"2026-06-15"}' "gameType" "POKER"
-
-$partyId = if ($party) { $party.id } else { 1 }
-
-Step "Liste des soirees (GET /parties)..."
-Test-Endpoint "Party Service - liste" "$GATEWAY/parties" | Out-Null
-$total++; $score++  # Si pas d'exception, c'est OK
-
-Step "Soiree par ID (GET /parties/{id})..."
-Test-Endpoint "Party Service - par id" "$GATEWAY/parties/$partyId" | Out-Null
-$total++; $score++
-
-Step "Inscription joueurs (POST /players)..."
-Test-Endpoint "Player Service - Alice" "$GATEWAY/players" "POST" `
-    "{`"partyId`":$partyId,`"playerName`":`"Alice`"}" "playerName" "Alice" | Out-Null
-Test-Endpoint "Player Service - Bob" "$GATEWAY/players" "POST" `
-    "{`"partyId`":$partyId,`"playerName`":`"Bob`"}" "playerName" "Bob" | Out-Null
-Test-Endpoint "Player Service - Charlie" "$GATEWAY/players" "POST" `
-    "{`"partyId`":$partyId,`"playerName`":`"Charlie`"}" "playerName" "Charlie" | Out-Null
-
-Step "Liste joueurs d'une soiree (GET /players/party/{id})..."
-Test-Endpoint "Player Service - liste" "$GATEWAY/players/party/$partyId" | Out-Null
-$total++; $score++
-
-Step "Stats d'une soiree (GET /stats/{id})..."
-$stats = Test-Endpoint "Stats Service" "$GATEWAY/stats/$partyId" "GET" $null "playersCount" "3"
-
-# --- 9.2 Resilience (4 pts) ---
-Write-Host "`n  [9.2] RESILIENCE — CircuitBreaker + Retry + Fallback" -ForegroundColor Cyan
-
-Step "Arret de player-service pour tester le fallback..."
-kubectl scale deployment player-service -n gamenight --replicas=0 | Out-Null
-Start-Sleep -Seconds 8
+Step "Arret player-service..."
+kubectl scale deployment player-service -n gamenight --replicas=0 2>&1 | Out-Null
+Info "Attente 45s que le CircuitBreaker detecte la panne..."
+Start-Sleep -Seconds 45
 
 $total++
-try {
-    $fallback = Invoke-RestMethod -Uri "$GATEWAY/stats/$partyId" -TimeoutSec 15
-    if ($fallback.playersCount -eq -1) {
-        Ok "[4pts] Fallback fonctionne => playersCount=-1"
-        $score++
-    } else {
-        Fail "Fallback attendu playersCount=-1, obtenu $($fallback.playersCount)"
-    }
-} catch {
-    Fail "Fallback - erreur: $($_.Exception.Message)"
-}
-
-Step "Redemarrage de player-service..."
-kubectl scale deployment player-service -n gamenight --replicas=1 | Out-Null
-Start-Sleep -Seconds 10
-
-# --- 9.3 Monitoring (4 pts) ---
-Write-Host "`n  [9.3] MONITORING — Prometheus + Grafana" -ForegroundColor Cyan
-
-Step "Verification endpoint /actuator/prometheus..."
-$monServices = @(
-    @{name="party-service";  port=8091},
-    @{name="player-service"; port=8092},
-    @{name="stats-service";  port=8093}
-)
-
-foreach ($svc in $monServices) {
-    $total++
+$fallbackOk = $false
+for ($attempt = 1; $attempt -le 6; $attempt++) {
     try {
-        # Via port-forward temporaire ou via le pod directement
-        $podName = kubectl get pods -n gamenight -l app=$($svc.name) -o jsonpath='{.items[0].metadata.name}' 2>/dev/null
-        $metrics = kubectl exec -n gamenight $podName -- wget -q -O- "http://localhost:$($svc.port)/actuator/prometheus" 2>/dev/null
-        if ($metrics -match "http_server_requests") {
-            Ok "[4pts] $($svc.name) expose /actuator/prometheus"
-            $score++
-        } else {
-            Fail "$($svc.name) - metriques non trouvees"
-        }
-    } catch {
-        Fail "$($svc.name) /actuator/prometheus - $($_.Exception.Message)"
+        $fb = Invoke-RestMethod -Uri "$GATEWAY/stats/$partyId" -TimeoutSec 15
+        if ($fb.playersCount -eq -1) { Ok "Fallback OK => playersCount=-1 (tentative $attempt)"; $score++; $fallbackOk = $true; break }
+        else { Info "Tentative $attempt => playersCount=$($fb.playersCount), attente 10s..."; Start-Sleep -Seconds 10 }
+    } catch { Info "Tentative $attempt => erreur HTTP, attente 10s..."; Start-Sleep -Seconds 10 }
+}
+if (-not $fallbackOk) { Fail "Fallback KO apres 6 tentatives (attendu playersCount=-1)" }
+
+Step "Redemarrage player-service..."
+kubectl scale deployment player-service -n gamenight --replicas=1 2>&1 | Out-Null
+Info "Attente que player-service soit de nouveau Ready (90s max)..."
+$ready = Wait-PodReady "player-service" 90
+if ($ready) { Ok "player-service de nouveau Running"; Start-Sleep -Seconds 15 }
+else { Info "player-service toujours en demarrage - attente supplementaire 20s..."; Start-Sleep -Seconds 20 }
+
+Write-Host ""; Write-Host "  [9.3] MONITORING - Prometheus" -ForegroundColor Cyan
+
+foreach ($svc in @(@{n="party-service";p=8091},@{n="player-service";p=8092},@{n="stats-service";p=8093})) {
+    $total++
+    $metricsOk = $false
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        try {
+            $pod = kubectl get pods -n gamenight -l "app=$($svc.n)" -o jsonpath='{.items[0].metadata.name}' 2>&1
+            if (-not $pod -or $pod -match "Error") { Info "$($svc.n) pod pas pret, attente 10s..."; Start-Sleep -Seconds 10; continue }
+            $ready = kubectl get pod -n gamenight $pod --no-headers 2>&1
+            if ($ready -notmatch "1/1\s+Running") { Info "$($svc.n) pod pas Running, attente 10s..."; Start-Sleep -Seconds 10; continue }
+            $metrics = kubectl exec -n gamenight $pod -- wget -q -O- "http://localhost:$($svc.p)/actuator/prometheus" 2>&1
+            if ($metrics -match "http_server_requests") { Ok "$($svc.n) /actuator/prometheus OK"; $score++; $metricsOk = $true; break }
+            else { Info "$($svc.n) tentative $attempt, attente 10s..."; Start-Sleep -Seconds 10 }
+        } catch { Info "$($svc.n) tentative $attempt echouee, attente 10s..."; Start-Sleep -Seconds 10 }
     }
+    if (-not $metricsOk) { Fail "$($svc.n) - metriques non trouvees apres 4 tentatives" }
 }
 
-# Prometheus accessible
 $total++
 try {
     $prom = Invoke-RestMethod -Uri "http://localhost:30091/api/v1/targets" -TimeoutSec 10
-    $upCount = ($prom.data.activeTargets | Where-Object { $_.health -eq "up" }).Count
-    Ok "[4pts] Prometheus accessible - $upCount targets UP"
-    $score++
-} catch {
-    Fail "Prometheus non accessible sur port 30091"
-}
+    $up = ($prom.data.activeTargets | Where-Object { $_.health -eq "up" }).Count
+    Ok "Prometheus OK - $up targets UP"; $score++
+} catch { Fail "Prometheus non accessible (port 30091)" }
 
-# --- 9.4 Kubernetes (3 pts) ---
-Write-Host "`n  [9.4] KUBERNETES" -ForegroundColor Cyan
+Write-Host ""; Write-Host "  [9.4] KUBERNETES" -ForegroundColor Cyan
 
 $total++
-$pods = kubectl get pods -n gamenight --no-headers 2>/dev/null
-$runningCount = ($pods | Where-Object { $_ -match "1/1\s+Running" }).Count
-if ($runningCount -ge 6) {
-    Ok "[3pts] $runningCount pods Running dans namespace gamenight"
-    $score++
-} else {
-    Fail "Seulement $runningCount pods Running (attendu >= 6)"
-}
+$running = (kubectl get pods -n gamenight --no-headers 2>&1 | Where-Object { $_ -match "1/1\s+Running" }).Count
+if ($running -ge 6) { Ok "$running pods Running"; $score++ }
+else { Fail "Seulement $running pods Running (attendu >= 6)" }
 
-# --- Bonus ---
-Write-Host "`n  [BONUS] API GATEWAY + HPA" -ForegroundColor Cyan
+Write-Host ""; Write-Host "  [BONUS] API GATEWAY + HPA" -ForegroundColor Cyan
+
+$total++
+$hpa = kubectl get hpa -n gamenight --no-headers 2>&1
+if ($hpa -match "party-hpa") { Ok "HPA party-hpa present (+1pt)"; $score++ }
+else { Fail "HPA non trouve" }
 
 $total++
 try {
-    $hpa = kubectl get hpa -n gamenight --no-headers 2>/dev/null
-    if ($hpa -match "party-hpa") {
-        Ok "[+1pt] HorizontalPodAutoscaler party-hpa present"
-        $score++
-    } else {
-        Fail "HPA non trouve"
-    }
-} catch {
-    Fail "HPA verification echouee"
-}
+    Invoke-RestMethod -Uri "$GATEWAY/parties" -TimeoutSec 10 | Out-Null
+    Ok "API Gateway fonctionnel (+1pt)"; $score++
+} catch { Fail "API Gateway non accessible" }
 
-$total++
-try {
-    $gw = Invoke-RestMethod -Uri "$GATEWAY/parties" -TimeoutSec 10
-    Ok "[+1pt] API Gateway fonctionnel (port 30095)"
-    $score++
-} catch {
-    Fail "API Gateway non accessible"
-}
-
-# ----------------------------------------------------------------
 Title "RESULTATS FINAUX"
-# ----------------------------------------------------------------
 Write-Host ""
-Write-Host "  Score : $score / $total criteres valides" -ForegroundColor $(if ($score -eq $total) { "Green" } else { "Yellow" })
+$col = if ($score -eq $total) { "Green" } elseif ($score -ge [math]::Floor($total * 0.8)) { "Yellow" } else { "Red" }
+Write-Host "  Score : $score / $total criteres valides" -ForegroundColor $col
 Write-Host ""
-Write-Host "  URLs disponibles :" -ForegroundColor White
-Write-Host "    Eureka    : http://localhost:30099" -ForegroundColor Gray
-Write-Host "    API GW    : http://localhost:30095" -ForegroundColor Gray
-Write-Host "    Prometheus: http://localhost:30091" -ForegroundColor Gray
-Write-Host "    Grafana   : http://localhost:30092  (admin/admin)" -ForegroundColor Gray
+Write-Host "  URLs :"
+Write-Host "    Eureka     : http://localhost:30099"
+Write-Host "    API GW     : http://localhost:30095"
+Write-Host "    Prometheus : http://localhost:30091"
+Write-Host "    Grafana    : http://localhost:30092  (admin/admin)"
 Write-Host ""
-
-Pause-Step "Validation terminee. Appuyez sur ENTREE pour fermer."
+Read-Host "  Appuyez sur ENTREE pour fermer"

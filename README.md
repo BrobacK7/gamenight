@@ -26,6 +26,8 @@ Prometheus (9090) scrape les métriques de tous les services
 Grafana (3000) visualise les métriques Prometheus
 ```
 
+Le schéma d'architecture complet est disponible dans `docs/architecture.png`.
+
 ## Structure du projet
 
 ```
@@ -47,13 +49,37 @@ gamenight/
 │   └── 08-grafana.yml
 ├── monitoring/
 │   └── prometheus.yml
+├── scripts/
+│   ├── run-windows.ps1
+│   └── run-mac.sh
+│   └── README_SCRIPTS.md
+├── docs/
+│   └── architecture.png
 ├── docker-compose.yml
 └── README.md
 ```
 
 ---
 
-## Lancement avec Docker Compose (recommandé pour le dev)
+## Lancement rapide (script automatique)
+
+Les scripts buildent, déploient sur Kubernetes et valident tous les critères automatiquement.
+
+### Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\run-windows.ps1
+```
+
+### Mac / Linux
+
+```bash
+chmod +x scripts/run-mac.sh && ./scripts/run-mac.sh
+```
+
+---
+
+## Lancement manuel avec Docker Compose
 
 ### 1. Build de tous les services
 
@@ -136,7 +162,7 @@ Métriques clés dans Grafana :
 
 ### Prérequis
 
-- minikube ou cluster K8s
+- Docker Desktop avec Kubernetes activé (Settings → Kubernetes → Enable Kubernetes)
 - `kubectl` configuré
 - Images Docker buildées localement
 
@@ -155,14 +181,6 @@ cd stats-service  && mvn clean package -DskipTests && docker build -t stats-serv
 ### 2. Déploiement
 
 ```bash
-kubectl apply -f k8s/00-namespace.yml
-kubectl apply -f k8s/01-configmaps.yml
-kubectl apply -f k8s/02-eureka-server.yml
-kubectl apply -f k8s/
-```
-
-Ou en une seule commande :
-```bash
 kubectl apply -f k8s/
 ```
 
@@ -173,20 +191,14 @@ kubectl get pods -n gamenight
 kubectl get services -n gamenight
 ```
 
-### 4. Accès aux services (minikube)
+### 4. Accès aux services via NodePort
 
-```bash
-minikube service api-gateway -n gamenight
-minikube service eureka-server -n gamenight
-minikube service prometheus -n gamenight
-minikube service grafana -n gamenight
-```
-
-Ou via NodePort :
-- Eureka : http://$(minikube ip):30099
-- API Gateway : http://$(minikube ip):30090
-- Prometheus : http://$(minikube ip):30091
-- Grafana : http://$(minikube ip):30092
+| Service    | URL                          |
+|------------|------------------------------|
+| Eureka     | http://localhost:30099       |
+| API Gateway| http://localhost:30095       |
+| Prometheus | http://localhost:30091       |
+| Grafana    | http://localhost:30092       |
 
 ### 5. Supprimer le déploiement
 
@@ -209,40 +221,44 @@ kubectl delete namespace gamenight
 
 ## Résilience applicative
 
-Le Stats Service utilise **Resilience4j** pour appeler Player Service :
+Le Stats Service utilise **Resilience4j** pour appeler Player Service.
+Le `@CircuitBreaker` est placé sur un bean Spring dédié (`StatsService`) pour que le proxy AOP l'intercepte correctement.
 
-- **CircuitBreaker** : s'ouvre après 50% d'échecs sur 5 appels
-- **Retry** : 3 tentatives avec 500ms d'attente
+- **CircuitBreaker** : s'ouvre après 50% d'échecs sur 3 appels minimum
+- **Retry** : 2 tentatives avec 500ms d'attente
 - **Fallback** : retourne `playersCount: -1` si Player Service est indisponible
 
-Test du fallback — arrêter player-service et appeler stats :
+Test du fallback :
 ```bash
+# Docker Compose
 docker compose stop player-service
 curl http://localhost:8090/stats/1
+# → { "partyName": "...", "gameType": "...", "playersCount": -1 }
+
+# Kubernetes
+kubectl scale deployment player-service -n gamenight --replicas=0
+curl http://localhost:30095/stats/1
 # → { "partyName": "...", "gameType": "...", "playersCount": -1 }
 ```
 
 ---
 
-## Commits Git conseillés
+## Bonus
+
+- **API Gateway** : Spring Cloud Gateway exposant tous les services sur un point d'entrée unique (port 8090 / 30095 en K8s)
+- **HorizontalPodAutoscaler** : mise à l'échelle automatique du party-service (1 à 3 replicas selon CPU)
+
+---
+
+## Commits Git
 
 ```bash
-git init
-git add .
 git commit -m "Init project structure"
-
-# Après avoir codé eureka
 git commit -m "Add Eureka server"
-
-# Après party et player services
 git commit -m "Implement party-service and player-service"
-
-# Après stats + resilience
 git commit -m "Add stats-service with CircuitBreaker and Retry"
-
-# Après monitoring
 git commit -m "Add monitoring with Prometheus and Grafana"
-
-# Après K8s
 git commit -m "Deploy all services on Kubernetes"
+git commit -m "Add architecture diagram"
+git commit -m "Add automated deployment and validation scripts"
 ```

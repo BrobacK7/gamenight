@@ -9,27 +9,36 @@ eureka:
   client:
     service-url:
       defaultZone: http://eureka-server:8761/eureka/
+    initial-instance-info-replication-interval-seconds: 5
+    registry-fetch-interval-seconds: 5
   instance:
     prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 5
+    lease-expiration-duration-in-seconds: 15
 
 feign:
   circuitbreaker:
     enabled: true
+  client:
+    config:
+      default:
+        connect-timeout: 3000
+        read-timeout: 5000
 
 resilience4j:
   circuitbreaker:
     instances:
       playerService:
         register-health-indicator: true
-        sliding-window-size: 5
-        minimum-number-of-calls: 3
+        sliding-window-size: 3
+        minimum-number-of-calls: 2
         failure-rate-threshold: 50
-        wait-duration-in-open-state: 10s
-        permitted-number-of-calls-in-half-open-state: 2
+        wait-duration-in-open-state: 5s
+        permitted-number-of-calls-in-half-open-state: 1
   retry:
     instances:
       playerService:
-        max-attempts: 3
+        max-attempts: 2
         wait-duration: 500ms
 
 management:
